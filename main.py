@@ -13,10 +13,6 @@ from telethon.errors import FloodWaitError
 API_ID = 30151709
 API_HASH = "07a6ed32edba42b8fc9015c2386cc03f"
 
-# Kiem tra xem file session co ton tai khong
-if not os.path.exists("only_rename.session"):
-    print("LOI NGHIEM TRONG: Khong tim thay file only_rename.session tren GitHub!", flush=True)
-
 client = TelegramClient("only_rename", API_ID, API_HASH)
 tz = ZoneInfo("Asia/Ho_Chi_Minh")
 
@@ -47,14 +43,25 @@ def run_dummy_server():
 
 
 def get_temperature():
-    url = (
+    # Nguon 1: wttr.in (khong bi chan IP Render)
+    try:
+        url1 = "https://wttr.in/Cao+Bang?format=j1"
+        req1 = urllib.request.Request(url1, headers={"User-Agent": "curl/7.68.0"})
+        with urllib.request.urlopen(req1, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return round(float(data["current_condition"][0]["temp_C"]))
+    except Exception as e1:
+        print("Nguon 1 (wttr.in) loi, chuyen sang nguon 2:", e1, flush=True)
+
+    # Nguon 2: Open-Meteo du phong
+    url2 = (
         "https://api.open-meteo.com/v1/forecast"
         "?latitude=22.4820&longitude=106.4180"
         "&current=temperature_2m"
         "&timezone=Asia%2FHo_Chi_Minh"
     )
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    req2 = urllib.request.Request(url2, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req2, timeout=15) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     return round(data["current"]["temperature_2m"])
 
@@ -68,32 +75,33 @@ async def rename_loop():
             now = datetime.now(tz)
             timestamp = now.timestamp()
 
-            if temperature is None or timestamp - last_weather_update >= 600:
+            # Cap nhat nhiet do moi 15 phut (900s) de tranh bi chan IP
+            if temperature is None or timestamp - last_weather_update >= 900:
+                last_weather_update = timestamp  # Dat moc thoi gian truoc de khong spam neu loi
                 try:
                     temperature = await asyncio.to_thread(get_temperature)
-                    last_weather_update = timestamp
                     print(f"Nhiet do {CITY}: {temperature}°", flush=True)
                 except Exception as error:
                     print("Loi lay thoi tiet:", error, flush=True)
 
-            if temperature is not None:
-                day = weekdays[now.weekday()]
-                new_name = (
-                    f"{PREFIX} | "
-                    f"{day}, {now.strftime('%d/%m')} - "
-                    f"{now.strftime('%H:%M')} - "
-                    f"{CITY} {temperature}° | "
-                    f"{DEVICE}"
-                )
+            day = weekdays[now.weekday()]
+            weather_text = f"{CITY} {temperature}°" if temperature is not None else CITY
+            new_name = (
+                f"{PREFIX} | "
+                f"{day}, {now.strftime('%d/%m')} - "
+                f"{now.strftime('%H:%M')} - "
+                f"{weather_text} | "
+                f"{DEVICE}"
+            )
 
-                if new_name != last_name:
-                    await client(
-                        functions.account.UpdateProfileRequest(
-                            first_name=new_name
-                        )
+            if new_name != last_name:
+                await client(
+                    functions.account.UpdateProfileRequest(
+                        first_name=new_name
                     )
-                    last_name = new_name
-                    print("Da cap nhat:", new_name, flush=True)
+                )
+                last_name = new_name
+                print("Da cap nhat:", new_name, flush=True)
 
         except FloodWaitError as e:
             print(f"Dinh FloodWait, nghi {e.seconds}s...", flush=True)
@@ -108,7 +116,7 @@ async def main():
     print("Dang ket noi toi Telegram...", flush=True)
     await client.connect()
     if not await client.is_user_authorized():
-        print("LOI: File session chua dang nhap hoac bi Telegram thu hoi!", flush=True)
+        print("LOI: File session chua dang nhap!", flush=True)
         return
     print("Telegram rename da khoi dong 24/7!", flush=True)
     await rename_loop()
