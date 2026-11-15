@@ -13,6 +13,10 @@ from telethon.errors import FloodWaitError
 API_ID = 30151709
 API_HASH = "07a6ed32edba42b8fc9015c2386cc03f"
 
+# Kiem tra xem file session co ton tai khong
+if not os.path.exists("only_rename.session"):
+    print("LOI NGHIEM TRONG: Khong tim thay file only_rename.session tren GitHub!", flush=True)
+
 client = TelegramClient("only_rename", API_ID, API_HASH)
 tz = ZoneInfo("Asia/Ho_Chi_Minh")
 
@@ -25,7 +29,6 @@ last_weather_update = 0
 last_name = ""
 
 
-# Web server ao de giu Koyeb / Render song 24/7
 class PingHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -39,6 +42,7 @@ class PingHandler(BaseHTTPRequestHandler):
 def run_dummy_server():
     port = int(os.environ.get("PORT", 8000))
     server = HTTPServer(("0.0.0.0", port), PingHandler)
+    print(f"Web server ao dang chay o port {port}", flush=True)
     server.serve_forever()
 
 
@@ -68,8 +72,9 @@ async def rename_loop():
                 try:
                     temperature = await asyncio.to_thread(get_temperature)
                     last_weather_update = timestamp
+                    print(f"Nhiet do {CITY}: {temperature}°", flush=True)
                 except Exception as error:
-                    print("Loi lay thoi tiet:", error)
+                    print("Loi lay thoi tiet:", error, flush=True)
 
             if temperature is not None:
                 day = weekdays[now.weekday()]
@@ -88,27 +93,29 @@ async def rename_loop():
                         )
                     )
                     last_name = new_name
-                    print("Da cap nhat:", new_name)
+                    print("Da cap nhat:", new_name, flush=True)
 
         except FloodWaitError as e:
-            print(f"Dinh FloodWait, nghi {e.seconds}s...")
+            print(f"Dinh FloodWait, nghi {e.seconds}s...", flush=True)
             await asyncio.sleep(e.seconds + 2)
         except Exception as error:
-            print("Loi:", error)
+            print("Loi:", error, flush=True)
 
         await asyncio.sleep(5)
 
 
 async def main():
+    print("Dang ket noi toi Telegram...", flush=True)
     await client.connect()
     if not await client.is_user_authorized():
-        print("Loi: File session chua dang nhap!")
+        print("LOI: File session chua dang nhap hoac bi Telegram thu hoi!", flush=True)
         return
-    print("Telegram rename da khoi dong 24/7!")
+    print("Telegram rename da khoi dong 24/7!", flush=True)
     await rename_loop()
 
 
 if __name__ == "__main__":
     threading.Thread(target=run_dummy_server, daemon=True).start()
-    with client:
-        client.loop.run_until_complete(main())
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    loop.run_until_complete(main())
