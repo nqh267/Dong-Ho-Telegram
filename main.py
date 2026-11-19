@@ -32,6 +32,7 @@ GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 DATA_FILE = "accounts.json"
 REF_FILE = "ref_codes.json"
 LEGACY_CFG_FILE = "legacy_config.json"
+PENDING_FILE = "pending_otps.json"
 tz = ZoneInfo("Asia/Ho_Chi_Minh")
 
 weather_cache = {}
@@ -51,6 +52,10 @@ legacy_account = {
     "status": "Đang khởi động...",
     "current_name": "NQH | Cao Bang | A51",
 }
+
+
+def normalize_phone(phone):
+    return "".join(str(phone).split())
 
 
 def github_sync_push(filename, data):
@@ -105,14 +110,14 @@ def load_json_file(path, default):
     return default
 
 
-def save_json_file(path, data):
+def save_json_file(path, data, sync_github=True):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
-    asyncio.create_task(asyncio.to_thread(github_sync_push, path, data))
+    if sync_github:
+        asyncio.create_task(asyncio.to_thread(github_sync_push, path, data))
 
 
 def split_telegram_name(full_name):
-    """Giu nguyen ten binh thuong 100%, tu tach sang last_name neu > 64 ky tu"""
     full_name = full_name.strip()
     if len(full_name) <= 64:
         return full_name, ""
@@ -154,14 +159,14 @@ async def get_temperature(city_query):
 
 async def worker_account(acc_id, acc_data, is_legacy_file=False):
     if is_legacy_file:
-        client = TelegramClient("only_rename", API_ID, API_HASH)
+        client = TelegramClient("only_rename", API_ID, API_HASH, connection_retries=3)
     else:
-        client = TelegramClient(StringSession(acc_data["session"]), API_ID, API_HASH)
+        client = TelegramClient(StringSession(acc_data["session"]), API_ID, API_HASH, connection_retries=3)
 
     last_name_sent = ""
 
     try:
-        await client.connect()
+        await asyncio.wait_for(client.connect(), timeout=15)
         if not await client.is_user_authorized():
             print(f"[{acc_data.get('prefix')}] Session het han hoac bi thu hoi!", flush=True)
             acc_data["status"] = "Session hết hạn"
@@ -215,7 +220,7 @@ async def worker_account(acc_id, acc_data, is_legacy_file=False):
             except asyncio.TimeoutError:
                 print(f"[{prefix}] Timeout mang, dang ket noi lai...", flush=True)
                 await client.disconnect()
-                await client.connect()
+                await asyncio.wait_for(client.connect(), timeout=15)
             except FloodWaitError as e:
                 acc_data["status"] = f"FloodWait ({e.seconds}s)"
                 print(f"[{prefix}] Dinh FloodWait {e.seconds}s", flush=True)
@@ -456,7 +461,8 @@ HTML_PAGE = """<!DOCTYPE html>
 
 <script>
 let cachedAccounts = [];
-const DRAFT_KEY = 'tg_clock_draft_v1';
+let otpTokenData = null;
+const DRAFT_KEY = 'tg_clock_draft_v2';
 
 function saveDraft() {
   const draft = {
@@ -499,30 +505,32 @@ function toggleCustomCity(selectId, boxId) {
 }
 
 async function loadData() {
-  const res = await fetch('/api/state');
-  const data = await res.json();
-  cachedAccounts = data.accounts;
+  try {
+    const res = await fetch('/api/state');
+    const data = await res.json();
+    cachedAccounts = data.accounts;
 
-  document.getElementById('count').innerText = data.accounts.length;
-  const list = document.getElementById('list');
-  if (!data.accounts.length) {
-    list.innerHTML = '<div class="acc-meta">Chưa có tài khoản nào.</div>';
-  } else {
-    list.innerHTML = data.accounts.map(a => `
-      <div class="acc-item">
-        <div>
-          <div class="acc-name">${a.current_name || a.prefix}</div>
-          <div class="acc-meta">
-            <span class="badge ${a.paused ? 'paused' : ''}">${a.status || 'Đang chạy'}</span> • ${a.phone || 'Admin'}
+    document.getElementById('count').innerText = data.accounts.length;
+    const list = document.getElementById('list');
+    if (!data.accounts.length) {
+      list.innerHTML = '<div class="acc-meta">Chưa có tài khoản nào.</div>';
+    } else {
+      list.innerHTML = data.accounts.map(a => `
+        <div class="acc-item">
+          <div>
+            <div class="acc-name">${a.current_name || a.prefix}</div>
+            <div class="acc-meta">
+              <span class="badge ${a.paused ? 'paused' : ''}">${a.status || 'Đang chạy'}</span> • ${a.phone || 'Admin'}
+            </div>
+          </div>
+          <div class="actions">
+            <button class="btn-sm btn-edit" onclick="openEdit('${a.id}')">Sửa</button>
+            ${a.id !== 'legacy_main' ? `<button class="btn-sm btn-del" onclick="delAcc('${a.id}')">Xóa</button>` : ''}
           </div>
         </div>
-        <div class="actions">
-          <button class="btn-sm btn-edit" onclick="openEdit('${a.id}')">Sửa</button>
-          ${a.id !== 'legacy_main' ? `<button class="btn-sm btn-del" onclick="delAcc('${a.id}')">Xóa</button>` : ''}
-        </div>
-      </div>
-    `).join('');
-  }
+      `).join('');
+    }
+  } catch (e) {}
 }
 
 function openEdit(id) {
@@ -532,7 +540,6 @@ function openEdit(id) {
   document.getElementById('edit_prefix').value = acc.prefix;
   document.getElementById('edit_device').value = acc.device;
   document.getElementById('edit_paused').value = acc.paused ? 'true' : 'false';
-  // Tu dong dien san Key da luu trong may user hoac Pass Admin
   document.getElementById('edit_pass').value = document.getElementById('admin_pass').value || document.getElementById('ref_code').value || '';
 
   const sel = document.getElementById('edit_city_select');
@@ -625,7 +632,7 @@ async function sendCode() {
     city_query = parts[1];
   }
 
-  btn.disabled = true; msg.innerText = 'Đang kiểm tra Key & gửi OTP...';
+  btn.disabled = true; msg.innerText = 'Đang gửi mã OTP...';
   const payload = {
     prefix: document.getElementById('prefix').value.trim(),
     device: document.getElementById('device').value.trim(),
@@ -634,22 +641,29 @@ async function sendCode() {
     phone: document.getElementById('phone').value.trim(),
     ref_code: document.getElementById('ref_code').value.trim()
   };
-  const res = await fetch('/api/send_code', { method: 'POST', body: JSON.stringify(payload) });
-  const data = await res.json();
-  btn.disabled = false;
-  if (data.ok) {
-    msg.innerText = 'Đã gửi mã OTP! Kiểm tra tin nhắn Telegram.';
-    document.getElementById('step1').classList.add('hidden');
-    document.getElementById('step2').classList.remove('hidden');
-  } else {
-    msg.innerText = 'Lỗi: ' + data.error;
-    // Neu loi Key thi chi focus & boi den o Key, giu nguyen toan bo ten da nhap
-    if (data.error && data.error.toLowerCase().includes('key')) {
-      const keyInput = document.getElementById('ref_code');
-      keyInput.classList.add('err-input');
-      keyInput.focus();
-      keyInput.select();
+
+  try {
+    const res = await fetch('/api/send_code', { method: 'POST', body: JSON.stringify(payload) });
+    const data = await res.json();
+    btn.disabled = false;
+    if (data.ok) {
+      otpTokenData = data.otp_state;
+      msg.innerText = 'Đã gửi mã OTP! Kiểm tra tin nhắn Telegram.';
+      document.getElementById('step1').classList.add('hidden');
+      document.getElementById('step2').classList.remove('hidden');
+      document.getElementById('otp').focus();
+    } else {
+      msg.innerText = 'Lỗi: ' + data.error;
+      if (data.error && data.error.toLowerCase().includes('key')) {
+        const keyInput = document.getElementById('ref_code');
+        keyInput.classList.add('err-input');
+        keyInput.focus();
+        keyInput.select();
+      }
     }
+  } catch (e) {
+    btn.disabled = false;
+    msg.innerText = 'Lỗi kết nối mạng, vui lòng thử lại!';
   }
 }
 
@@ -660,17 +674,23 @@ async function verifyCode() {
   const payload = {
     phone: document.getElementById('phone').value.trim(),
     code: document.getElementById('otp').value.trim(),
-    password: document.getElementById('password2fa').value
+    password: document.getElementById('password2fa').value,
+    otp_state: otpTokenData
   };
-  const res = await fetch('/api/verify_code', { method: 'POST', body: JSON.stringify(payload) });
-  const data = await res.json();
-  btn.disabled = false;
-  if (data.ok) {
-    msg.innerText = 'Thành công! Tài khoản đã bắt đầu treo đồng hồ.';
-    backToStep1();
-    loadData();
-  } else {
-    msg.innerText = 'Lỗi: ' + data.error;
+  try {
+    const res = await fetch('/api/verify_code', { method: 'POST', body: JSON.stringify(payload) });
+    const data = await res.json();
+    btn.disabled = false;
+    if (data.ok) {
+      msg.innerText = 'Thành công! Tài khoản đã bắt đầu treo đồng hồ.';
+      backToStep1();
+      loadData();
+    } else {
+      msg.innerText = 'Lỗi: ' + data.error;
+    }
+  } catch (e) {
+    btn.disabled = false;
+    msg.innerText = 'Lỗi kết nối mạng, vui lòng bấm Xác nhận lại!';
   }
 }
 
@@ -762,50 +782,93 @@ async def handle_send_code(request):
     if ref_code != ADMIN_PASS and ref_code not in ref_codes_store:
         return web.json_response({"ok": False, "error": "Key không hợp lệ hoặc đã dùng! Vui lòng nhập lại Key."})
 
-    phone = data.get("phone", "").strip()
-    if not phone.startswith("+"):
+    phone = normalize_phone(data.get("phone", ""))
+    if not phone.startswith("+") or len(phone) < 9:
         return web.json_response({"ok": False, "error": "SĐT phải bắt đầu bằng +84..."})
 
+    # Don dep client cu neu bam gui lai nhieu lan de tiet kiem RAM
+    old = pending_logins.pop(phone, None)
+    if old and old.get("client"):
+        try:
+            await old["client"].disconnect()
+        except Exception:
+            pass
+
+    client = TelegramClient(StringSession(), API_ID, API_HASH, connection_retries=2)
     try:
-        client = TelegramClient(StringSession(), API_ID, API_HASH)
-        await client.connect()
-        sent = await client.send_code_request(phone)
-        pending_logins[phone] = {
-            "client": client,
+        await asyncio.wait_for(client.connect(), timeout=12)
+        sent = await asyncio.wait_for(client.send_code_request(phone), timeout=12)
+        temp_session = client.session.save()
+
+        otp_state = {
+            "phone": phone,
             "phone_code_hash": sent.phone_code_hash,
+            "temp_session": temp_session,
             "prefix": data.get("prefix") or "User",
             "device": data.get("device") or "Phone",
             "city_label": data.get("city_label") or "VN",
             "city_query": data.get("city_query") or "Hanoi",
             "ref_code": ref_code,
         }
-        return web.json_response({"ok": True})
+
+        pending_logins[phone] = {**otp_state, "client": client}
+        # Luu ra file de neu Render restart giua chung van xac thuc duoc OTP
+        saved_pending = load_json_file(PENDING_FILE, {})
+        saved_pending[phone] = otp_state
+        save_json_file(PENDING_FILE, saved_pending, sync_github=False)
+
+        return web.json_response({"ok": True, "otp_state": otp_state})
+    except asyncio.TimeoutError:
+        await client.disconnect()
+        return web.json_response({"ok": False, "error": "Kết nối Telegram quá lâu (Timeout), vui lòng bấm lại!"})
+    except FloodWaitError as e:
+        await client.disconnect()
+        return web.json_response({"ok": False, "error": f"Telegram giới hạn gửi mã, vui lòng đợi {e.seconds} giây!"})
     except Exception as e:
+        await client.disconnect()
         return web.json_response({"ok": False, "error": str(e)})
 
 
 async def handle_verify_code(request):
     data = await request.json()
-    phone = data.get("phone", "").strip()
-    code = data.get("code", "").strip()
+    phone = normalize_phone(data.get("phone", ""))
+    code = normalize_phone(data.get("code", ""))
     password = data.get("password", "")
 
     info = pending_logins.get(phone)
-    if not info:
-        return web.json_response({"ok": False, "error": "Phiên OTP hết hạn, hãy bấm Gửi lại mã!"})
+    client = info.get("client") if info else None
 
-    client = info["client"]
+    # Khoi phuc tu file hoac du lieu trinh duyet neu server vua restart
+    if not info:
+        saved_pending = load_json_file(PENDING_FILE, {})
+        info = saved_pending.get(phone) or data.get("otp_state")
+
+    if not info or not info.get("phone_code_hash"):
+        return web.json_response({"ok": False, "error": "Chưa có yêu cầu gửi mã cho SĐT này, hãy bấm Quay lại và gửi mã!"})
+
+    if not client:
+        client = TelegramClient(StringSession(info.get("temp_session", "")), API_ID, API_HASH, connection_retries=2)
+        await asyncio.wait_for(client.connect(), timeout=12)
+
     try:
         try:
-            await client.sign_in(phone=phone, code=code, phone_code_hash=info["phone_code_hash"])
+            await asyncio.wait_for(
+                client.sign_in(phone=phone, code=code, phone_code_hash=info["phone_code_hash"]),
+                timeout=12,
+            )
         except SessionPasswordNeededError:
             if not password:
                 return web.json_response({"ok": False, "error": "Tài khoản có bật 2FA, vui lòng nhập mật khẩu 2FA!"})
-            await client.sign_in(password=password)
+            await asyncio.wait_for(client.sign_in(password=password), timeout=12)
 
         session_str = client.session.save()
         await client.disconnect()
-        del pending_logins[phone]
+        pending_logins.pop(phone, None)
+
+        saved_pending = load_json_file(PENDING_FILE, {})
+        if phone in saved_pending:
+            del saved_pending[phone]
+            save_json_file(PENDING_FILE, saved_pending, sync_github=False)
 
         used_ref = info.get("ref_code")
         if used_ref in ref_codes_store:
@@ -847,7 +910,9 @@ async def handle_verify_code(request):
 
         return web.json_response({"ok": True})
     except (PhoneCodeInvalidError, PhoneCodeExpiredError):
-        return web.json_response({"ok": False, "error": "Mã OTP không đúng hoặc đã hết hạn!"})
+        return web.json_response({"ok": False, "error": "Mã OTP 5 số không đúng hoặc đã hết hạn!"})
+    except asyncio.TimeoutError:
+        return web.json_response({"ok": False, "error": "Xác thực bị Timeout mạng, vui lòng bấm Xác nhận lại!"})
     except Exception as e:
         return web.json_response({"ok": False, "error": str(e)})
 
