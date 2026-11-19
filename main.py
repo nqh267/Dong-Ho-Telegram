@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import os
 import secrets
@@ -18,15 +19,15 @@ from telethon.errors import (
 )
 from telethon.sessions import StringSession
 
-# Ep day log ngay lap tuc len Render
 sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
 
 API_ID = 30151709
 API_HASH = "07a6ed32edba42b8fc9015c2386cc03f"
-
-# MAT KHAU GOC ADMIN
 ADMIN_PASS = "Huy26072010!"
+
+GITHUB_REPO = "nqh267/Dong-Ho-Telegram"
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 
 DATA_FILE = "accounts.json"
 REF_FILE = "ref_codes.json"
@@ -52,6 +53,48 @@ legacy_account = {
 }
 
 
+def github_sync_push(filename, data):
+    if not GITHUB_TOKEN:
+        return
+    api_url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{filename}"
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "Render-Clock-Sync",
+    }
+    sha = None
+    try:
+        req_get = urllib.request.Request(api_url, headers=headers)
+        with urllib.request.urlopen(req_get, timeout=10) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+            sha = info.get("sha")
+    except Exception:
+        pass
+
+    content_b64 = base64.b64encode(
+        json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    ).decode("utf-8")
+
+    payload = {
+        "message": f"[skip ci] Auto-sync {filename}",
+        "content": content_b64,
+    }
+    if sha:
+        payload["sha"] = sha
+
+    try:
+        req_put = urllib.request.Request(
+            api_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={**headers, "Content-Type": "application/json"},
+            method="PUT",
+        )
+        with urllib.request.urlopen(req_put, timeout=15):
+            print(f"[GitHub Sync] Da luu {filename} len GitHub!", flush=True)
+    except Exception as e:
+        print(f"[GitHub Sync] Loi luu {filename}:", e, flush=True)
+
+
 def load_json_file(path, default):
     if os.path.exists(path):
         try:
@@ -65,9 +108,11 @@ def load_json_file(path, default):
 def save_json_file(path, data):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+    asyncio.create_task(asyncio.to_thread(github_sync_push, path, data))
 
 
 def split_telegram_name(full_name):
+    """Giu nguyen ten binh thuong 100%, tu tach sang last_name neu > 64 ky tu"""
     full_name = full_name.strip()
     if len(full_name) <= 64:
         return full_name, ""
@@ -204,7 +249,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Telegram Live Clock</title>
 <style>
-  :root { --bg: #0a0a0c; --card: #131318; --border: #24242e; --text: #e4e4e7; --muted: #8e8e98; --accent: #00e5ff; --danger: #ff4757; --ok: #2ed573; --warn: #ffa502; }
+  :root { --bg: #0a0a0c; --card: #131318; --border: #24242e; --text: #e4e4e7; --muted: #8e8e98; --accent: #00e5ff; --danger: #ff4757; --warn: #ffa502; }
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   body { background: var(--bg); color: var(--text); margin: 0; padding: 16px; display: flex; justify-content: center; }
   .wrap { width: 100%; max-width: 560px; }
@@ -215,6 +260,7 @@ HTML_PAGE = """<!DOCTYPE html>
   label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
   input, select { width: 100%; background: #0d0d11; border: 1px solid var(--border); color: #fff; padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; font-size: 14px; outline: none; }
   input:focus, select:focus { border-color: var(--accent); }
+  input.err-input { border-color: var(--danger) !important; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   button { width: 100%; background: var(--accent); color: #000; border: none; padding: 11px; border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer; }
   button:disabled { opacity: 0.5; }
@@ -249,21 +295,21 @@ HTML_PAGE = """<!DOCTYPE html>
   </div>
 
   <div class="card">
-    <div class="card-title">+ Kích hoạt tài khoản mới</div>
+    <div class="card-title">+ Kích hoạt tài khoản</div>
     <div id="step1">
       <div class="row">
         <div>
           <label>Tên hiển thị (Prefix)</label>
-          <input id="prefix" placeholder="VD: NQH">
+          <input id="prefix" placeholder="VD: NQH" oninput="saveDraft()">
         </div>
         <div>
           <label>Tên máy (Device)</label>
-          <input id="device" placeholder="VD: A51">
+          <input id="device" placeholder="VD: A51" oninput="saveDraft()">
         </div>
       </div>
 
       <label>Khu vực đo nhiệt độ</label>
-      <select id="city_select" onchange="toggleCustomCity('city_select', 'custom_city_box')">
+      <select id="city_select" onchange="toggleCustomCity('city_select', 'custom_city_box'); saveDraft();">
         <option value="Cao Bang|Cao Bang">Cao Bằng</option>
         <option value="Ha Noi|Hanoi">Hà Nội</option>
         <option value="TPHCM|Ho Chi Minh">TP. Hồ Chí Minh</option>
@@ -294,27 +340,24 @@ HTML_PAGE = """<!DOCTYPE html>
       <div id="custom_city_box" class="row hidden">
         <div>
           <label>Tên hiển thị trên Telegram</label>
-          <input id="custom_label" placeholder="VD: Son La">
+          <input id="custom_label" placeholder="VD: Son La" oninput="saveDraft()">
         </div>
         <div>
           <label>Tên tỉnh (không dấu)</label>
-          <input id="custom_query" placeholder="VD: Son La">
+          <input id="custom_query" placeholder="VD: Son La" oninput="saveDraft()">
         </div>
       </div>
 
       <div class="row">
         <div>
           <label>Số điện thoại Telegram (+84)</label>
-          <input id="phone" placeholder="VD: +84912345678">
+          <input id="phone" placeholder="VD: +84912345678" oninput="saveDraft()">
         </div>
         <div>
-          <label>Mã mời (Referral Code)</label>
-          <input id="ref_code" placeholder="Nhập mã mời">
+          <label>Key / Mã mời (Dùng để quản lý)</label>
+          <input id="ref_code" placeholder="Nhập Key được cấp" oninput="clearKeyErr(); saveDraft();">
         </div>
       </div>
-
-      <label>Tạo mật khẩu quản lý riêng (để sau tự sửa tên không cần mã mời)</label>
-      <input id="user_pass" placeholder="Đặt mật khẩu cá nhân (VD: 123456)">
 
       <button id="btnSend" onclick="sendCode()">Gửi mã OTP Telegram</button>
     </div>
@@ -325,7 +368,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <label>Mật khẩu 2FA (Để trống nếu không bật)</label>
       <input id="password2fa" type="password" placeholder="Mật khẩu xác minh 2 bước">
       <button id="btnVerify" onclick="verifyCode()">Xác nhận & Kích hoạt</button>
-      <button class="btn-sec" onclick="resetForm()">Quay lại</button>
+      <button class="btn-sec" onclick="backToStep1()">Quay lại (Giữ nguyên thông tin)</button>
     </div>
     <div id="msg" class="msg"></div>
   </div>
@@ -333,10 +376,10 @@ HTML_PAGE = """<!DOCTYPE html>
   <div class="card">
     <div class="card-title">Quản trị viên (Admin)</div>
     <div class="ref-box">
-      <input id="admin_pass" type="password" placeholder="Nhập Pass gốc để tạo mã mời">
-      <button onclick="createRef()">Tạo & Copy mã</button>
+      <input id="admin_pass" type="password" placeholder="Nhập Pass gốc để tạo Key">
+      <button onclick="createRef()">Tạo & Copy Key</button>
     </div>
-    <button class="btn-sec" onclick="exportBackup()">Copy toàn bộ dữ liệu JSON (Accounts + Mã mời)</button>
+    <button class="btn-sec" onclick="exportBackup()">Copy toàn bộ dữ liệu JSON</button>
   </div>
 </div>
 
@@ -401,8 +444,8 @@ HTML_PAGE = """<!DOCTYPE html>
       <option value="true">Tạm dừng (Giữ nguyên tên hiện tại)</option>
     </select>
 
-    <label>Mật khẩu quản lý cá nhân (hoặc Pass gốc Admin)</label>
-    <input id="edit_pass" type="password" placeholder="Nhập mật khẩu để xác nhận lưu">
+    <label>Key của bạn (hoặc Pass gốc Admin)</label>
+    <input id="edit_pass" type="password" placeholder="Nhập Key đã dùng để kích hoạt">
 
     <div class="row">
       <button class="btn-sec" style="margin-top:0" onclick="closeEdit()">Hủy</button>
@@ -413,6 +456,40 @@ HTML_PAGE = """<!DOCTYPE html>
 
 <script>
 let cachedAccounts = [];
+const DRAFT_KEY = 'tg_clock_draft_v1';
+
+function saveDraft() {
+  const draft = {
+    prefix: document.getElementById('prefix').value,
+    device: document.getElementById('device').value,
+    city_select: document.getElementById('city_select').value,
+    custom_label: document.getElementById('custom_label').value,
+    custom_query: document.getElementById('custom_query').value,
+    phone: document.getElementById('phone').value,
+    ref_code: document.getElementById('ref_code').value
+  };
+  localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+}
+
+function loadDraft() {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (!raw) return;
+    const d = JSON.parse(raw);
+    if (d.prefix) document.getElementById('prefix').value = d.prefix;
+    if (d.device) document.getElementById('device').value = d.device;
+    if (d.city_select) document.getElementById('city_select').value = d.city_select;
+    if (d.custom_label) document.getElementById('custom_label').value = d.custom_label;
+    if (d.custom_query) document.getElementById('custom_query').value = d.custom_query;
+    if (d.phone) document.getElementById('phone').value = d.phone;
+    if (d.ref_code) document.getElementById('ref_code').value = d.ref_code;
+    toggleCustomCity('city_select', 'custom_city_box');
+  } catch (e) {}
+}
+
+function clearKeyErr() {
+  document.getElementById('ref_code').classList.remove('err-input');
+}
 
 function toggleCustomCity(selectId, boxId) {
   const val = document.getElementById(selectId).value;
@@ -455,7 +532,8 @@ function openEdit(id) {
   document.getElementById('edit_prefix').value = acc.prefix;
   document.getElementById('edit_device').value = acc.device;
   document.getElementById('edit_paused').value = acc.paused ? 'true' : 'false';
-  document.getElementById('edit_pass').value = document.getElementById('admin_pass').value || '';
+  // Tu dong dien san Key da luu trong may user hoac Pass Admin
+  document.getElementById('edit_pass').value = document.getElementById('admin_pass').value || document.getElementById('ref_code').value || '';
 
   const sel = document.getElementById('edit_city_select');
   const targetVal = `${acc.city_label}|${acc.city_query}`;
@@ -534,6 +612,7 @@ async function copyText(txt) {
 async function sendCode() {
   const btn = document.getElementById('btnSend');
   const msg = document.getElementById('msg');
+  saveDraft();
 
   const cityVal = document.getElementById('city_select').value;
   let city_label = '', city_query = '';
@@ -546,15 +625,14 @@ async function sendCode() {
     city_query = parts[1];
   }
 
-  btn.disabled = true; msg.innerText = 'Đang kiểm tra mã mời & gửi OTP...';
+  btn.disabled = true; msg.innerText = 'Đang kiểm tra Key & gửi OTP...';
   const payload = {
     prefix: document.getElementById('prefix').value.trim(),
     device: document.getElementById('device').value.trim(),
     city_label: city_label,
     city_query: city_query,
     phone: document.getElementById('phone').value.trim(),
-    ref_code: document.getElementById('ref_code').value.trim(),
-    user_pass: document.getElementById('user_pass').value.trim()
+    ref_code: document.getElementById('ref_code').value.trim()
   };
   const res = await fetch('/api/send_code', { method: 'POST', body: JSON.stringify(payload) });
   const data = await res.json();
@@ -565,6 +643,13 @@ async function sendCode() {
     document.getElementById('step2').classList.remove('hidden');
   } else {
     msg.innerText = 'Lỗi: ' + data.error;
+    // Neu loi Key thi chi focus & boi den o Key, giu nguyen toan bo ten da nhap
+    if (data.error && data.error.toLowerCase().includes('key')) {
+      const keyInput = document.getElementById('ref_code');
+      keyInput.classList.add('err-input');
+      keyInput.focus();
+      keyInput.select();
+    }
   }
 }
 
@@ -582,7 +667,7 @@ async function verifyCode() {
   btn.disabled = false;
   if (data.ok) {
     msg.innerText = 'Thành công! Tài khoản đã bắt đầu treo đồng hồ.';
-    resetForm();
+    backToStep1();
     loadData();
   } else {
     msg.innerText = 'Lỗi: ' + data.error;
@@ -590,7 +675,8 @@ async function verifyCode() {
 }
 
 async function delAcc(id) {
-  const pass = document.getElementById('admin_pass').value || prompt('Nhập Mật khẩu cá nhân hoặc Pass gốc để xóa:');
+  const savedKey = document.getElementById('admin_pass').value || document.getElementById('ref_code').value || '';
+  const pass = savedKey || prompt('Nhập Key của bạn hoặc Pass gốc để xóa:');
   if (!pass) return;
   const res = await fetch('/api/delete', { method: 'POST', body: JSON.stringify({ id, password: pass }) });
   const data = await res.json();
@@ -609,15 +695,14 @@ async function exportBackup() {
   }
 }
 
-function resetForm() {
+function backToStep1() {
   document.getElementById('step1').classList.remove('hidden');
   document.getElementById('step2').classList.add('hidden');
   document.getElementById('otp').value = '';
   document.getElementById('password2fa').value = '';
-  document.getElementById('ref_code').value = '';
-  document.getElementById('user_pass').value = '';
 }
 
+loadDraft();
 loadData();
 setInterval(loadData, 15000);
 </script>
@@ -656,7 +741,6 @@ async def handle_state(request):
             "status": acc.get("status", "Đang chạy"),
             "current_name": acc.get("current_name", acc["prefix"]),
         })
-    # Khong tra ve ref_codes o API cong khai de bao mat tuyet doi
     return web.json_response({"accounts": result})
 
 
@@ -676,13 +760,11 @@ async def handle_send_code(request):
     ref_code = data.get("ref_code", "").strip()
 
     if ref_code != ADMIN_PASS and ref_code not in ref_codes_store:
-        return web.json_response({"ok": False, "error": "Mã mời không hợp lệ hoặc đã được sử dụng!"})
+        return web.json_response({"ok": False, "error": "Key không hợp lệ hoặc đã dùng! Vui lòng nhập lại Key."})
 
     phone = data.get("phone", "").strip()
     if not phone.startswith("+"):
         return web.json_response({"ok": False, "error": "SĐT phải bắt đầu bằng +84..."})
-
-    user_pass = data.get("user_pass", "").strip() or ref_code
 
     try:
         client = TelegramClient(StringSession(), API_ID, API_HASH)
@@ -696,7 +778,6 @@ async def handle_send_code(request):
             "city_label": data.get("city_label") or "VN",
             "city_query": data.get("city_query") or "Hanoi",
             "ref_code": ref_code,
-            "user_pass": user_pass,
         }
         return web.json_response({"ok": True})
     except Exception as e:
@@ -711,7 +792,7 @@ async def handle_verify_code(request):
 
     info = pending_logins.get(phone)
     if not info:
-        return web.json_response({"ok": False, "error": "Phiên OTP hết hạn, hãy gửi lại mã!"})
+        return web.json_response({"ok": False, "error": "Phiên OTP hết hạn, hãy bấm Gửi lại mã!"})
 
     client = info["client"]
     try:
@@ -738,7 +819,7 @@ async def handle_verify_code(request):
                 "device": info["device"],
                 "city_label": info["city_label"],
                 "city_query": info["city_query"],
-                "user_pass": info["user_pass"],
+                "user_pass": used_ref,
                 "session": session_str,
                 "paused": False,
                 "status": "Đang khởi động...",
@@ -754,7 +835,7 @@ async def handle_verify_code(request):
                 "device": info["device"],
                 "city_label": info["city_label"],
                 "city_query": info["city_query"],
-                "user_pass": info["user_pass"],
+                "user_pass": used_ref,
                 "session": session_str,
                 "paused": False,
                 "status": "Đang khởi động...",
@@ -798,7 +879,7 @@ async def handle_update_account(request):
         return web.json_response({"ok": False, "error": "Không tìm thấy tài khoản!"})
 
     if pwd != ADMIN_PASS and pwd != acc.get("user_pass"):
-        return web.json_response({"ok": False, "error": "Sai mật khẩu quản lý cá nhân!"})
+        return web.json_response({"ok": False, "error": "Sai Key quản lý!"})
 
     acc["prefix"] = data.get("prefix") or acc["prefix"]
     acc["device"] = data.get("device") or acc["device"]
@@ -820,7 +901,7 @@ async def handle_delete(request):
         return web.json_response({"ok": False, "error": "Không tìm thấy tài khoản!"})
 
     if pwd != ADMIN_PASS and pwd != acc.get("user_pass"):
-        return web.json_response({"ok": False, "error": "Sai mật khẩu!"})
+        return web.json_response({"ok": False, "error": "Sai Key quản lý!"})
 
     accounts_store = [a for a in accounts_store if a["id"] != acc_id]
     save_json_file(DATA_FILE, accounts_store)
