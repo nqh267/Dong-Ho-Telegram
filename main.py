@@ -25,11 +25,12 @@ sys.stderr.reconfigure(line_buffering=True)
 API_ID = 30151709
 API_HASH = "07a6ed32edba42b8fc9015c2386cc03f"
 
-# MAT KHAU GOC CUA BAN (Dung de tao ma moi, xoa acc, backup)
+# MAT KHAU GOC ADMIN
 ADMIN_PASS = "Huy26072010!"
 
 DATA_FILE = "accounts.json"
 REF_FILE = "ref_codes.json"
+LEGACY_CFG_FILE = "legacy_config.json"
 tz = ZoneInfo("Asia/Ho_Chi_Minh")
 
 weather_cache = {}
@@ -37,6 +38,18 @@ pending_logins = {}
 active_tasks = {}
 ref_codes_store = []
 accounts_store = []
+
+legacy_account = {
+    "id": "legacy_main",
+    "prefix": "NQH",
+    "device": "A51",
+    "city_label": "Cao Bang",
+    "city_query": "Cao Bang",
+    "phone": "Nick chính (Admin)",
+    "paused": False,
+    "status": "Đang khởi động...",
+    "current_name": "NQH | Cao Bang | A51",
+}
 
 
 def load_json_file(path, default):
@@ -52,6 +65,25 @@ def load_json_file(path, default):
 def save_json_file(path, data):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def split_telegram_name(full_name):
+    """
+    Telegram gioi han first_name toi da 64 ky tu va last_name toi da 64 ky tu.
+    Neu <= 64 ky tu: dat het vao first_name va xoa rong last_name.
+    Neu > 64 ky tu: tach tai dau cach gan nhat de Telegram ghep lai hien thi du 100%.
+    """
+    full_name = full_name.strip()
+    if len(full_name) <= 64:
+        return full_name, ""
+
+    split_idx = full_name.rfind(" ", 0, 64)
+    if split_idx == -1:
+        return full_name[:64], full_name[64:128]
+
+    first = full_name[:split_idx].strip()
+    last = full_name[split_idx + 1:].strip()[:64]
+    return first, last
 
 
 def fetch_weather_sync(city_query):
@@ -81,30 +113,35 @@ async def get_temperature(city_query):
 
 
 async def worker_account(acc_id, acc_data, is_legacy_file=False):
-    prefix = acc_data.get("prefix", "User")
-    device = acc_data.get("device", "Phone")
-    city_label = acc_data.get("city_label", "VN")
-    city_query = acc_data.get("city_query", city_label)
-
     if is_legacy_file:
         client = TelegramClient("only_rename", API_ID, API_HASH)
     else:
         client = TelegramClient(StringSession(acc_data["session"]), API_ID, API_HASH)
 
-    last_name = ""
+    last_name_sent = ""
 
     try:
         await client.connect()
         if not await client.is_user_authorized():
-            print(f"[{prefix}] Session het han hoac bi thu hoi!", flush=True)
+            print(f"[{acc_data.get('prefix')}] Session het han hoac bi thu hoi!", flush=True)
             acc_data["status"] = "Session hết hạn"
             return
 
         acc_data["status"] = "Đang chạy"
-        print(f"[{prefix}] Da khoi dong dong ho 24/7!", flush=True)
+        print(f"[{acc_data.get('prefix')}] Da khoi dong dong ho 24/7!", flush=True)
         weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
         while True:
+            prefix = acc_data.get("prefix", "User").strip()
+            device = acc_data.get("device", "Phone").strip()
+            city_label = acc_data.get("city_label", "VN").strip()
+            city_query = acc_data.get("city_query", city_label).strip()
+
+            if acc_data.get("paused"):
+                acc_data["status"] = "Đang tạm dừng"
+                await asyncio.sleep(5)
+                continue
+
             try:
                 now = datetime.now(tz)
                 temp = await get_temperature(city_query)
@@ -119,12 +156,18 @@ async def worker_account(acc_id, acc_data, is_legacy_file=False):
                     f"{device}"
                 )
 
-                if new_name != last_name:
+                if new_name != last_name_sent:
+                    first_part, last_part = split_telegram_name(new_name)
                     await asyncio.wait_for(
-                        client(functions.account.UpdateProfileRequest(first_name=new_name)),
+                        client(
+                            functions.account.UpdateProfileRequest(
+                                first_name=first_part,
+                                last_name=last_part,
+                            )
+                        ),
                         timeout=15,
                     )
-                    last_name = new_name
+                    last_name_sent = new_name
                     acc_data["current_name"] = new_name
                     acc_data["status"] = "Đang chạy"
                     print(f"[{prefix}] Da cap nhat: {new_name}", flush=True)
@@ -138,7 +181,7 @@ async def worker_account(acc_id, acc_data, is_legacy_file=False):
                 print(f"[{prefix}] Dinh FloodWait {e.seconds}s", flush=True)
                 await asyncio.sleep(e.seconds + 2)
             except Exception as err:
-                acc_data["status"] = f"Lỗi: {str(err)[:30]}"
+                acc_data["status"] = f"Lỗi: {str(err)[:35]}"
                 print(f"[{prefix}] Loi:", err, flush=True)
 
             now_after = datetime.now(tz)
@@ -146,7 +189,7 @@ async def worker_account(acc_id, acc_data, is_legacy_file=False):
             await asyncio.sleep(sleep_sec)
 
     except asyncio.CancelledError:
-        print(f"[{prefix}] Da dung worker.", flush=True)
+        print(f"[{acc_data.get('prefix')}] Da dung worker.", flush=True)
     finally:
         await client.disconnect()
 
@@ -166,10 +209,10 @@ HTML_PAGE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Telegram Live Clock</title>
 <style>
-  :root { --bg: #0a0a0c; --card: #131318; --border: #24242e; --text: #e4e4e7; --muted: #8e8e98; --accent: #00e5ff; --danger: #ff4757; --ok: #2ed573; }
+  :root { --bg: #0a0a0c; --card: #131318; --border: #24242e; --text: #e4e4e7; --muted: #8e8e98; --accent: #00e5ff; --danger: #ff4757; --ok: #2ed573; --warn: #ffa502; }
   * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   body { background: var(--bg); color: var(--text); margin: 0; padding: 16px; display: flex; justify-content: center; }
-  .wrap { width: 100%; max-width: 540px; }
+  .wrap { width: 100%; max-width: 560px; }
   h2 { margin: 0 0 4px; font-size: 20px; letter-spacing: 0.5px; color: #fff; }
   .sub { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
@@ -180,20 +223,26 @@ HTML_PAGE = """<!DOCTYPE html>
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   button { width: 100%; background: var(--accent); color: #000; border: none; padding: 11px; border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer; }
   button:disabled { opacity: 0.5; }
-  .btn-del { background: transparent; border: 1px solid var(--danger); color: var(--danger); padding: 5px 10px; width: auto; font-size: 12px; }
+  .btn-sm { width: auto; padding: 6px 11px; font-size: 12px; border-radius: 6px; }
+  .btn-edit { background: #1e1e28; color: var(--accent); border: 1px solid var(--border); }
+  .btn-del { background: transparent; border: 1px solid var(--danger); color: var(--danger); }
   .btn-sec { background: #1e1e26; color: #fff; border: 1px solid var(--border); margin-top: 8px; }
   .acc-item { border-bottom: 1px solid var(--border); padding: 12px 0; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
   .acc-item:last-child { border-bottom: none; padding-bottom: 0; }
   .acc-name { font-size: 14px; font-weight: 600; color: #fff; word-break: break-word; }
   .acc-meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .actions { display: flex; gap: 6px; flex-shrink: 0; }
   .badge { display: inline-block; padding: 2px 7px; border-radius: 6px; font-size: 11px; background: rgba(0, 229, 255, 0.12); color: var(--accent); }
+  .badge.paused { background: rgba(255, 165, 2, 0.15); color: var(--warn); }
   .ref-box { display: flex; gap: 8px; margin-bottom: 10px; }
   .ref-box input { margin-bottom: 0; }
   .ref-box button { width: auto; white-space: nowrap; padding: 0 16px; }
   .ref-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .ref-tag { background: #1a1a22; border: 1px solid var(--border); padding: 4px 9px; border-radius: 6px; font-size: 12px; color: var(--ok); cursor: pointer; font-family: monospace; }
   .msg { font-size: 13px; margin-top: 10px; color: #ffd166; }
-  .hidden { display: none; }
+  .hidden { display: none !important; }
+  .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.82); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 99; }
+  .modal { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; width: 100%; max-width: 440px; }
 </style>
 </head>
 <body>
@@ -201,7 +250,11 @@ HTML_PAGE = """<!DOCTYPE html>
   <h2>TELEGRAM LIVE CLOCK</h2>
   <div class="sub">Hệ thống treo đồng hồ & thời tiết theo khu vực 24/7</div>
 
-  <!-- FORM TAO TAI KHOAN CHO BAN BE -->
+  <div class="card">
+    <div class="card-title">Tài khoản đang hoạt động (<span id="count">0</span>)</div>
+    <div id="list">Đang tải...</div>
+  </div>
+
   <div class="card">
     <div class="card-title">+ Kích hoạt tài khoản mới</div>
     <div id="step1">
@@ -217,7 +270,7 @@ HTML_PAGE = """<!DOCTYPE html>
       </div>
 
       <label>Khu vực đo nhiệt độ</label>
-      <select id="city_select" onchange="toggleCustomCity()">
+      <select id="city_select" onchange="toggleCustomCity('city_select', 'custom_city_box')">
         <option value="Cao Bang|Cao Bang">Cao Bằng</option>
         <option value="Ha Noi|Hanoi">Hà Nội</option>
         <option value="TPHCM|Ho Chi Minh">TP. Hồ Chí Minh</option>
@@ -256,11 +309,19 @@ HTML_PAGE = """<!DOCTYPE html>
         </div>
       </div>
 
-      <label>Số điện thoại Telegram (kèm +84)</label>
-      <input id="phone" placeholder="VD: +84912345678">
+      <div class="row">
+        <div>
+          <label>Số điện thoại Telegram (+84)</label>
+          <input id="phone" placeholder="VD: +84912345678">
+        </div>
+        <div>
+          <label>Mã mời (Referral Code)</label>
+          <input id="ref_code" placeholder="Nhập mã mời">
+        </div>
+      </div>
 
-      <label>Mã mời (Referral Code)</label>
-      <input id="ref_code" placeholder="Nhập mã mời được cấp">
+      <label>Tạo mật khẩu quản lý riêng (để sau tự sửa tên không cần mã mời)</label>
+      <input id="user_pass" placeholder="Đặt mật khẩu cá nhân (VD: 123456)">
 
       <button id="btnSend" onclick="sendCode()">Gửi mã OTP Telegram</button>
     </div>
@@ -276,13 +337,6 @@ HTML_PAGE = """<!DOCTYPE html>
     <div id="msg" class="msg"></div>
   </div>
 
-  <!-- DANH SACH TAI KHOAN DANG CHAY -->
-  <div class="card">
-    <div class="card-title">Tài khoản đang hoạt động (<span id="count">0</span>)</div>
-    <div id="list">Đang tải...</div>
-  </div>
-
-  <!-- KHU VUC ADMIN (PASS GOC) -->
   <div class="card">
     <div class="card-title">Quản trị viên (Tạo mã mời)</div>
     <div class="ref-box">
@@ -295,10 +349,83 @@ HTML_PAGE = """<!DOCTYPE html>
   </div>
 </div>
 
+<div id="editModal" class="modal-bg hidden">
+  <div class="modal">
+    <div class="card-title">Chỉnh sửa cấu hình tài khoản</div>
+    <input type="hidden" id="edit_id">
+    <div class="row">
+      <div>
+        <label>Tên hiển thị (Prefix)</label>
+        <input id="edit_prefix">
+      </div>
+      <div>
+        <label>Tên máy (Device)</label>
+        <input id="edit_device">
+      </div>
+    </div>
+
+    <label>Khu vực đo nhiệt độ</label>
+    <select id="edit_city_select" onchange="toggleCustomCity('edit_city_select', 'edit_custom_box')">
+      <option value="Cao Bang|Cao Bang">Cao Bằng</option>
+      <option value="Ha Noi|Hanoi">Hà Nội</option>
+      <option value="TPHCM|Ho Chi Minh">TP. Hồ Chí Minh</option>
+      <option value="Hai Phong|Hai Phong">Hải Phòng</option>
+      <option value="Da Nang|Da Nang">Đà Nẵng</option>
+      <option value="Can Tho|Can Tho">Cần Thơ</option>
+      <option value="Bac Kan|Bac Kan">Bắc Kạn</option>
+      <option value="Lang Son|Lang Son">Lạng Sơn</option>
+      <option value="Thai Nguyen|Thai Nguyen">Thái Nguyên</option>
+      <option value="Ha Giang|Ha Giang">Hà Giang</option>
+      <option value="Tuyen Quang|Tuyen Quang">Tuyên Quang</option>
+      <option value="Lao Cai|Lao Cai">Lào Cai</option>
+      <option value="Quang Ninh|Ha Long">Quảng Ninh</option>
+      <option value="Bac Ninh|Bac Ninh">Bắc Ninh</option>
+      <option value="Bac Giang|Bac Giang">Bắc Giang</option>
+      <option value="Hai Duong|Hai Duong">Hải Dương</option>
+      <option value="Nam Dinh|Nam Dinh">Nam Định</option>
+      <option value="Thanh Hoa|Thanh Hoa">Thanh Hóa</option>
+      <option value="Nghe An|Vinh">Nghệ An</option>
+      <option value="Hue|Hue">Thừa Thiên Huế</option>
+      <option value="Nha Trang|Nha Trang">Khánh Hòa (Nha Trang)</option>
+      <option value="Da Lat|Da Lat">Lâm Đồng (Đà Lạt)</option>
+      <option value="Binh Duong|Thu Dau Mot">Bình Dương</option>
+      <option value="Dong Nai|Bien Hoa">Đồng Nai</option>
+      <option value="CUSTOM">-- Khu vực khác (Tự nhập) --</option>
+    </select>
+
+    <div id="edit_custom_box" class="row hidden">
+      <div>
+        <label>Tên hiển thị</label>
+        <input id="edit_custom_label">
+      </div>
+      <div>
+        <label>Tên tỉnh (không dấu)</label>
+        <input id="edit_custom_query">
+      </div>
+    </div>
+
+    <label>Trạng thái hoạt động</label>
+    <select id="edit_paused">
+      <option value="false">Đang chạy (Bật đồng hồ)</option>
+      <option value="true">Tạm dừng (Giữ nguyên tên hiện tại)</option>
+    </select>
+
+    <label>Mật khẩu quản lý cá nhân (hoặc Pass gốc Admin)</label>
+    <input id="edit_pass" type="password" placeholder="Nhập mật khẩu để xác nhận lưu">
+
+    <div class="row">
+      <button class="btn-sec" style="margin-top:0" onclick="closeEdit()">Hủy</button>
+      <button onclick="saveEdit()">Lưu thay đổi</button>
+    </div>
+  </div>
+</div>
+
 <script>
-function toggleCustomCity() {
-  const val = document.getElementById('city_select').value;
-  const box = document.getElementById('custom_city_box');
+let cachedAccounts = [];
+
+function toggleCustomCity(selectId, boxId) {
+  const val = document.getElementById(selectId).value;
+  const box = document.getElementById(boxId);
   if (val === 'CUSTOM') box.classList.remove('hidden');
   else box.classList.add('hidden');
 }
@@ -306,6 +433,7 @@ function toggleCustomCity() {
 async function loadData() {
   const res = await fetch('/api/state');
   const data = await res.json();
+  cachedAccounts = data.accounts;
 
   document.getElementById('count').innerText = data.accounts.length;
   const list = document.getElementById('list');
@@ -316,9 +444,14 @@ async function loadData() {
       <div class="acc-item">
         <div>
           <div class="acc-name">${a.current_name || a.prefix}</div>
-          <div class="acc-meta"><span class="badge">${a.status || 'Đang chạy'}</span> • ${a.phone || 'Session gốc'}</div>
+          <div class="acc-meta">
+            <span class="badge ${a.paused ? 'paused' : ''}">${a.status || 'Đang chạy'}</span> • ${a.phone || 'Admin'}
+          </div>
         </div>
-        ${a.id !== 'legacy_main' ? `<button class="btn-del" onclick="delAcc('${a.id}')">Xóa</button>` : ''}
+        <div class="actions">
+          <button class="btn-sm btn-edit" onclick="openEdit('${a.id}')">Sửa</button>
+          ${a.id !== 'legacy_main' ? `<button class="btn-sm btn-del" onclick="delAcc('${a.id}')">Xóa</button>` : ''}
+        </div>
       </div>
     `).join('');
   }
@@ -328,6 +461,68 @@ async function loadData() {
     refBox.innerHTML = '<span class="acc-meta">Chưa có mã nào (hãy tạo bằng Pass gốc).</span>';
   } else {
     refBox.innerHTML = data.ref_codes.map(c => `<span class="ref-tag" onclick="copyText('${c}')">${c}</span>`).join('');
+  }
+}
+
+function openEdit(id) {
+  const acc = cachedAccounts.find(x => x.id === id);
+  if (!acc) return;
+  document.getElementById('edit_id').value = acc.id;
+  document.getElementById('edit_prefix').value = acc.prefix;
+  document.getElementById('edit_device').value = acc.device;
+  document.getElementById('edit_paused').value = acc.paused ? 'true' : 'false';
+  document.getElementById('edit_pass').value = document.getElementById('admin_pass').value || '';
+
+  const sel = document.getElementById('edit_city_select');
+  const targetVal = `${acc.city_label}|${acc.city_query}`;
+  let matched = false;
+  for (let opt of sel.options) {
+    if (opt.value === targetVal) { sel.value = targetVal; matched = true; break; }
+  }
+  if (!matched) {
+    sel.value = 'CUSTOM';
+    document.getElementById('edit_custom_label').value = acc.city_label;
+    document.getElementById('edit_custom_query').value = acc.city_query;
+  }
+  toggleCustomCity('edit_city_select', 'edit_custom_box');
+  document.getElementById('editModal').classList.remove('hidden');
+}
+
+function closeEdit() {
+  document.getElementById('editModal').classList.add('hidden');
+}
+
+async function saveEdit() {
+  const id = document.getElementById('edit_id').value;
+  const cityVal = document.getElementById('edit_city_select').value;
+  let city_label = '', city_query = '';
+  if (cityVal === 'CUSTOM') {
+    city_label = document.getElementById('edit_custom_label').value.trim();
+    city_query = document.getElementById('edit_custom_query').value.trim() || city_label;
+  } else {
+    const parts = cityVal.split('|');
+    city_label = parts[0];
+    city_query = parts[1];
+  }
+
+  const payload = {
+    id: id,
+    prefix: document.getElementById('edit_prefix').value.trim(),
+    device: document.getElementById('edit_device').value.trim(),
+    city_label: city_label,
+    city_query: city_query,
+    paused: document.getElementById('edit_paused').value === 'true',
+    password: document.getElementById('edit_pass').value
+  };
+
+  const res = await fetch('/api/update_account', { method: 'POST', body: JSON.stringify(payload) });
+  const data = await res.json();
+  if (data.ok) {
+    closeEdit();
+    loadData();
+    alert('Đã cập nhật cấu hình! Tên mới sẽ đổi trong vòng 1 phút.');
+  } else {
+    alert('Lỗi: ' + data.error);
   }
 }
 
@@ -347,9 +542,9 @@ async function createRef() {
 async function copyText(txt) {
   try {
     await navigator.clipboard.writeText(txt);
-    alert('Đã copy mã mời: ' + txt);
+    alert('Đã copy: ' + txt);
   } catch (e) {
-    prompt('Copy mã mời của bạn:', txt);
+    prompt('Copy nội dung của bạn:', txt);
   }
 }
 
@@ -375,7 +570,8 @@ async function sendCode() {
     city_label: city_label,
     city_query: city_query,
     phone: document.getElementById('phone').value.trim(),
-    ref_code: document.getElementById('ref_code').value.trim()
+    ref_code: document.getElementById('ref_code').value.trim(),
+    user_pass: document.getElementById('user_pass').value.trim()
   };
   const res = await fetch('/api/send_code', { method: 'POST', body: JSON.stringify(payload) });
   const data = await res.json();
@@ -411,9 +607,9 @@ async function verifyCode() {
 }
 
 async function delAcc(id) {
-  const pass = document.getElementById('admin_pass').value || prompt('Nhập Pass gốc để xóa tài khoản:');
+  const pass = document.getElementById('admin_pass').value || prompt('Nhập Mật khẩu cá nhân hoặc Pass gốc để xóa:');
   if (!pass) return;
-  const res = await fetch('/api/delete', { method: 'POST', body: JSON.stringify({ id, admin_pass: pass }) });
+  const res = await fetch('/api/delete', { method: 'POST', body: JSON.stringify({ id, password: pass }) });
   const data = await res.json();
   if (data.ok) loadData(); else alert(data.error);
 }
@@ -436,6 +632,7 @@ function resetForm() {
   document.getElementById('otp').value = '';
   document.getElementById('password2fa').value = '';
   document.getElementById('ref_code').value = '';
+  document.getElementById('user_pass').value = '';
 }
 
 loadData();
@@ -444,17 +641,6 @@ setInterval(loadData, 15000);
 </body>
 </html>
 """
-
-legacy_account = {
-    "id": "legacy_main",
-    "prefix": "NQH",
-    "device": "A51",
-    "city_label": "Cao Bang",
-    "city_query": "Cao Bang",
-    "phone": "Nick chính (only_rename.session)",
-    "status": "Đang khởi động...",
-    "current_name": "NQH | Cao Bang | A51",
-}
 
 
 async def handle_index(request):
@@ -467,7 +653,11 @@ async def handle_state(request):
         result.append({
             "id": legacy_account["id"],
             "prefix": legacy_account["prefix"],
+            "device": legacy_account["device"],
+            "city_label": legacy_account["city_label"],
+            "city_query": legacy_account["city_query"],
             "phone": legacy_account["phone"],
+            "paused": legacy_account.get("paused", False),
             "status": legacy_account.get("status"),
             "current_name": legacy_account.get("current_name"),
         })
@@ -475,7 +665,11 @@ async def handle_state(request):
         result.append({
             "id": acc["id"],
             "prefix": acc["prefix"],
+            "device": acc["device"],
+            "city_label": acc["city_label"],
+            "city_query": acc["city_query"],
             "phone": acc["phone"][:4] + "****" + acc["phone"][-3:],
+            "paused": acc.get("paused", False),
             "status": acc.get("status", "Đang chạy"),
             "current_name": acc.get("current_name", acc["prefix"]),
         })
@@ -497,13 +691,14 @@ async def handle_send_code(request):
     data = await request.json()
     ref_code = data.get("ref_code", "").strip()
 
-    # Chap nhan ma moi hop le HOAC dung truc tiep Pass goc
     if ref_code != ADMIN_PASS and ref_code not in ref_codes_store:
         return web.json_response({"ok": False, "error": "Mã mời không hợp lệ hoặc đã được sử dụng!"})
 
     phone = data.get("phone", "").strip()
     if not phone.startswith("+"):
         return web.json_response({"ok": False, "error": "SĐT phải bắt đầu bằng +84..."})
+
+    user_pass = data.get("user_pass", "").strip() or ref_code
 
     try:
         client = TelegramClient(StringSession(), API_ID, API_HASH)
@@ -517,6 +712,7 @@ async def handle_send_code(request):
             "city_label": data.get("city_label") or "VN",
             "city_query": data.get("city_query") or "Hanoi",
             "ref_code": ref_code,
+            "user_pass": user_pass,
         }
         return web.json_response({"ok": True})
     except Exception as e:
@@ -546,26 +742,43 @@ async def handle_verify_code(request):
         await client.disconnect()
         del pending_logins[phone]
 
-        # Huy ma moi sau khi da su dung thanh cong
         used_ref = info.get("ref_code")
         if used_ref in ref_codes_store:
             ref_codes_store.remove(used_ref)
             save_json_file(REF_FILE, ref_codes_store)
 
-        acc_id = str(int(datetime.now().timestamp()))
-        new_acc = {
-            "id": acc_id,
-            "phone": phone,
-            "prefix": info["prefix"],
-            "device": info["device"],
-            "city_label": info["city_label"],
-            "city_query": info["city_query"],
-            "session": session_str,
-            "status": "Đang khởi động...",
-        }
-        accounts_store.append(new_acc)
+        existing = next((a for a in accounts_store if a["phone"] == phone), None)
+        if existing:
+            existing.update({
+                "prefix": info["prefix"],
+                "device": info["device"],
+                "city_label": info["city_label"],
+                "city_query": info["city_query"],
+                "user_pass": info["user_pass"],
+                "session": session_str,
+                "paused": False,
+                "status": "Đang khởi động...",
+            })
+            acc_id = existing["id"]
+            target_acc = existing
+        else:
+            acc_id = str(int(datetime.now().timestamp()))
+            target_acc = {
+                "id": acc_id,
+                "phone": phone,
+                "prefix": info["prefix"],
+                "device": info["device"],
+                "city_label": info["city_label"],
+                "city_query": info["city_query"],
+                "user_pass": info["user_pass"],
+                "session": session_str,
+                "paused": False,
+                "status": "Đang khởi động...",
+            }
+            accounts_store.append(target_acc)
+
         save_json_file(DATA_FILE, accounts_store)
-        start_account_task(acc_id, new_acc, is_legacy_file=False)
+        start_account_task(acc_id, target_acc, is_legacy_file=False)
 
         return web.json_response({"ok": True})
     except (PhoneCodeInvalidError, PhoneCodeExpiredError):
@@ -574,13 +787,57 @@ async def handle_verify_code(request):
         return web.json_response({"ok": False, "error": str(e)})
 
 
+async def handle_update_account(request):
+    data = await request.json()
+    acc_id = data.get("id")
+    pwd = data.get("password", "")
+
+    if acc_id == "legacy_main":
+        if pwd != ADMIN_PASS:
+            return web.json_response({"ok": False, "error": "Chỉ Pass gốc Admin mới được sửa nick chính!"})
+        legacy_account["prefix"] = data.get("prefix") or legacy_account["prefix"]
+        legacy_account["device"] = data.get("device") or legacy_account["device"]
+        legacy_account["city_label"] = data.get("city_label") or legacy_account["city_label"]
+        legacy_account["city_query"] = data.get("city_query") or legacy_account["city_query"]
+        legacy_account["paused"] = bool(data.get("paused", False))
+        save_json_file(LEGACY_CFG_FILE, {
+            "prefix": legacy_account["prefix"],
+            "device": legacy_account["device"],
+            "city_label": legacy_account["city_label"],
+            "city_query": legacy_account["city_query"],
+            "paused": legacy_account["paused"],
+        })
+        return web.json_response({"ok": True})
+
+    acc = next((a for a in accounts_store if a["id"] == acc_id), None)
+    if not acc:
+        return web.json_response({"ok": False, "error": "Không tìm thấy tài khoản!"})
+
+    if pwd != ADMIN_PASS and pwd != acc.get("user_pass"):
+        return web.json_response({"ok": False, "error": "Sai mật khẩu quản lý cá nhân!"})
+
+    acc["prefix"] = data.get("prefix") or acc["prefix"]
+    acc["device"] = data.get("device") or acc["device"]
+    acc["city_label"] = data.get("city_label") or acc["city_label"]
+    acc["city_query"] = data.get("city_query") or acc["city_query"]
+    acc["paused"] = bool(data.get("paused", False))
+    save_json_file(DATA_FILE, accounts_store)
+    return web.json_response({"ok": True})
+
+
 async def handle_delete(request):
     data = await request.json()
-    if data.get("admin_pass") != ADMIN_PASS:
-        return web.json_response({"ok": False, "error": "Sai Pass gốc!"})
-
     acc_id = data.get("id")
+    pwd = data.get("password") or data.get("admin_pass", "")
+
     global accounts_store
+    acc = next((a for a in accounts_store if a["id"] == acc_id), None)
+    if not acc:
+        return web.json_response({"ok": False, "error": "Không tìm thấy tài khoản!"})
+
+    if pwd != ADMIN_PASS and pwd != acc.get("user_pass"):
+        return web.json_response({"ok": False, "error": "Sai mật khẩu!"})
+
     accounts_store = [a for a in accounts_store if a["id"] != acc_id]
     save_json_file(DATA_FILE, accounts_store)
 
@@ -600,6 +857,8 @@ async def handle_backup(request):
 async def on_startup(app):
     global accounts_store, ref_codes_store
     if os.path.exists("only_rename.session"):
+        saved_legacy = load_json_file(LEGACY_CFG_FILE, {})
+        legacy_account.update(saved_legacy)
         start_account_task("legacy_main", legacy_account, is_legacy_file=True)
 
     ref_codes_store = load_json_file(REF_FILE, [])
@@ -616,6 +875,7 @@ def main():
     app.router.add_post("/api/create_ref", handle_create_ref)
     app.router.add_post("/api/send_code", handle_send_code)
     app.router.add_post("/api/verify_code", handle_verify_code)
+    app.router.add_post("/api/update_account", handle_update_account)
     app.router.add_post("/api/delete", handle_delete)
     app.router.add_get("/api/backup", handle_backup)
 
