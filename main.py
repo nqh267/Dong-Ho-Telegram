@@ -68,11 +68,6 @@ def save_json_file(path, data):
 
 
 def split_telegram_name(full_name):
-    """
-    Telegram gioi han first_name toi da 64 ky tu va last_name toi da 64 ky tu.
-    Neu <= 64 ky tu: dat het vao first_name va xoa rong last_name.
-    Neu > 64 ky tu: tach tai dau cach gan nhat de Telegram ghep lai hien thi du 100%.
-    """
     full_name = full_name.strip()
     if len(full_name) <= 64:
         return full_name, ""
@@ -237,8 +232,6 @@ HTML_PAGE = """<!DOCTYPE html>
   .ref-box { display: flex; gap: 8px; margin-bottom: 10px; }
   .ref-box input { margin-bottom: 0; }
   .ref-box button { width: auto; white-space: nowrap; padding: 0 16px; }
-  .ref-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .ref-tag { background: #1a1a22; border: 1px solid var(--border); padding: 4px 9px; border-radius: 6px; font-size: 12px; color: var(--ok); cursor: pointer; font-family: monospace; }
   .msg { font-size: 13px; margin-top: 10px; color: #ffd166; }
   .hidden { display: none !important; }
   .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.82); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 99; }
@@ -338,14 +331,12 @@ HTML_PAGE = """<!DOCTYPE html>
   </div>
 
   <div class="card">
-    <div class="card-title">Quản trị viên (Tạo mã mời)</div>
+    <div class="card-title">Quản trị viên (Admin)</div>
     <div class="ref-box">
       <input id="admin_pass" type="password" placeholder="Nhập Pass gốc để tạo mã mời">
-      <button onclick="createRef()">Tạo mã</button>
+      <button onclick="createRef()">Tạo & Copy mã</button>
     </div>
-    <div class="acc-meta">Mã mời đang khả dụng (bấm vào mã để copy):</div>
-    <div id="ref_list" class="ref-list"></div>
-    <button class="btn-sec" onclick="exportBackup()">Copy dữ liệu Backup (JSON)</button>
+    <button class="btn-sec" onclick="exportBackup()">Copy toàn bộ dữ liệu JSON (Accounts + Mã mời)</button>
   </div>
 </div>
 
@@ -455,13 +446,6 @@ async function loadData() {
       </div>
     `).join('');
   }
-
-  const refBox = document.getElementById('ref_list');
-  if (!data.ref_codes.length) {
-    refBox.innerHTML = '<span class="acc-meta">Chưa có mã nào (hãy tạo bằng Pass gốc).</span>';
-  } else {
-    refBox.innerHTML = data.ref_codes.map(c => `<span class="ref-tag" onclick="copyText('${c}')">${c}</span>`).join('');
-  }
 }
 
 function openEdit(id) {
@@ -533,7 +517,6 @@ async function createRef() {
   const data = await res.json();
   if (data.ok) {
     await copyText(data.code);
-    loadData();
   } else {
     alert(data.error);
   }
@@ -620,7 +603,7 @@ async function exportBackup() {
   const res = await fetch('/api/backup?admin_pass=' + encodeURIComponent(pass));
   const data = await res.json();
   if (data.ok) {
-    await copyText(JSON.stringify(data.accounts));
+    await copyText(JSON.stringify({ accounts: data.accounts, ref_codes: data.ref_codes }));
   } else {
     alert(data.error);
   }
@@ -673,7 +656,8 @@ async def handle_state(request):
             "status": acc.get("status", "Đang chạy"),
             "current_name": acc.get("current_name", acc["prefix"]),
         })
-    return web.json_response({"accounts": result, "ref_codes": ref_codes_store})
+    # Khong tra ve ref_codes o API cong khai de bao mat tuyet doi
+    return web.json_response({"accounts": result})
 
 
 async def handle_create_ref(request):
@@ -851,7 +835,11 @@ async def handle_delete(request):
 async def handle_backup(request):
     if request.query.get("admin_pass") != ADMIN_PASS:
         return web.json_response({"ok": False, "error": "Sai Pass gốc!"})
-    return web.json_response({"ok": True, "accounts": accounts_store})
+    return web.json_response({
+        "ok": True,
+        "accounts": accounts_store,
+        "ref_codes": ref_codes_store,
+    })
 
 
 async def on_startup(app):
