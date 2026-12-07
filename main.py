@@ -132,12 +132,26 @@ def split_telegram_name(full_name):
 
 
 def fetch_weather_sync(city_query):
-    encoded_city = urllib.parse.quote(city_query.strip())
-    url = f"https://wttr.in/{encoded_city}?format=j1"
-    req = urllib.request.Request(url, headers={"User-Agent": "curl/7.68.0"})
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    try:
+        encoded_city = urllib.parse.quote(city_query.strip())
+        url1 = f"https://wttr.in/{encoded_city}?format=j1"
+        req1 = urllib.request.Request(url1, headers={"User-Agent": "curl/7.68.0"})
+        with urllib.request.urlopen(req1, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return round(float(data["current_condition"][0]["temp_C"]))
+    except Exception:
+        pass
+
+    url2 = (
+        "https://api.open-meteo.com/v1/forecast"
+        "?latitude=22.4820&longitude=106.4180"
+        "&current=temperature_2m"
+        "&timezone=Asia%2FHo_Chi_Minh"
+    )
+    req2 = urllib.request.Request(url2, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req2, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    return round(float(data["current_condition"][0]["temp_C"]))
+    return round(data["current"]["temperature_2m"])
 
 
 async def get_temperature(city_query):
@@ -735,6 +749,10 @@ async def handle_index(request):
     return web.Response(text=HTML_PAGE, content_type="text/html")
 
 
+async def handle_ping(request):
+    return web.Response(text="OK", status=200)
+
+
 async def handle_state(request):
     result = []
     if os.path.exists("only_rename.session"):
@@ -786,7 +804,6 @@ async def handle_send_code(request):
     if not phone.startswith("+") or len(phone) < 9:
         return web.json_response({"ok": False, "error": "SĐT phải bắt đầu bằng +84..."})
 
-    # Don dep client cu neu bam gui lai nhieu lan de tiet kiem RAM
     old = pending_logins.pop(phone, None)
     if old and old.get("client"):
         try:
@@ -812,7 +829,6 @@ async def handle_send_code(request):
         }
 
         pending_logins[phone] = {**otp_state, "client": client}
-        # Luu ra file de neu Render restart giua chung van xac thuc duoc OTP
         saved_pending = load_json_file(PENDING_FILE, {})
         saved_pending[phone] = otp_state
         save_json_file(PENDING_FILE, saved_pending, sync_github=False)
@@ -838,7 +854,6 @@ async def handle_verify_code(request):
     info = pending_logins.get(phone)
     client = info.get("client") if info else None
 
-    # Khoi phuc tu file hoac du lieu trinh duyet neu server vua restart
     if not info:
         saved_pending = load_json_file(PENDING_FILE, {})
         info = saved_pending.get(phone) or data.get("otp_state")
@@ -1005,6 +1020,7 @@ def main():
     app = web.Application()
     app.on_startup.append(on_startup)
     app.router.add_get("/", handle_index)
+    app.router.add_get("/ping", handle_ping)
     app.router.add_get("/api/state", handle_state)
     app.router.add_post("/api/create_ref", handle_create_ref)
     app.router.add_post("/api/send_code", handle_send_code)
